@@ -25,6 +25,9 @@ class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("tv", Context.MODE_PRIVATE) }
     private val nsd by lazy { getSystemService(Context.NSD_SERVICE) as NsdManager }
     @Volatile private var running = false
+    private var foreground = false
+    private var pairingNow = false
+    private var repeater: Runnable? = null
 
     private lateinit var status: TextView
     private lateinit var scanButton: TextView
@@ -61,6 +64,22 @@ class MainActivity : Activity() {
     private fun <T : View> T.size(w: Int, h: Int): T { layoutParams = LinearLayout.LayoutParams(if (w < 0) w else dp(w), if (h < 0) h else dp(h)); return this }
     private fun <T : View> T.block(h: Int = 52): T { size(-1, h); (layoutParams as LinearLayout.LayoutParams).topMargin = dp(10); return this }
     private fun round(t: String, code: Int) = button(t) { key(code) }.size(60, 60)
+    private fun <T : View> T.repeats(code: Int): T {
+        setOnClickListener { key(code) }  // accessibility services
+        setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    stopRepeat(); v.isPressed = true; key(code)
+                    val r = object : Runnable { override fun run() { key(code); ui.postDelayed(this, 120) } }
+                    repeater = r; ui.postDelayed(r, 400)
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { v.isPressed = false; stopRepeat() }
+            }
+            true
+        }
+        return this
+    }
+    private fun stopRepeat() { repeater?.let { ui.removeCallbacks(it) }; repeater = null }
     private fun space() = View(this).apply { layoutParams = LinearLayout.LayoutParams(1, 0, 1f) }
     private fun field(h: String, type: Int) = EditText(this).apply {
         hint = h; inputType = type; setSingleLine(); setTextColor(Color.WHITE); setHintTextColor(Color.GRAY)
@@ -83,7 +102,6 @@ class MainActivity : Activity() {
 
         // Connect
         val ip = field("192.168.1.20", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
-        ip.setText(prefs.getString("ip", ""))
         val code = field("Code on TV", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS)
         codeBox = column(code.block(), button("Pair", 16) { finish(code.text.toString().trim()) }.block(),
             button("Cancel", 16) { codeStep(false); status.text = "Not connected" }.block())
@@ -100,7 +118,7 @@ class MainActivity : Activity() {
         // Remote
         val pad = FrameLayout(this).apply { background = shape(Color.BLACK, true, 120) }
         fun place(t: String, c: Int, g: Int, s: Int, stroke: Boolean = false) =
-            pad.addView(button(t, s / 2, stroke) { key(c) }, FrameLayout.LayoutParams(dp(s), dp(s), g))
+            pad.addView(button(t, s / 2, stroke) { key(c) }.apply { if (c != 23) repeats(c) }, FrameLayout.LayoutParams(dp(s), dp(s), g))
         place("▲", 19, Gravity.TOP or Gravity.CENTER_HORIZONTAL, 70)
         place("▼", 20, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, 70)
         place("◀", 21, Gravity.LEFT or Gravity.CENTER_VERTICAL, 70)
@@ -108,14 +126,16 @@ class MainActivity : Activity() {
         place("OK", 23, Gravity.CENTER, 86, true)
         pad.size(230, 230); (pad.layoutParams as LinearLayout.LayoutParams).gravity = Gravity.CENTER_HORIZONTAL
         fun rocker(name: String, up: Int, down: Int) = column(
-            button("+", 28, false, 22f) { key(up) }.size(64, 52),
+            button("+", 28, false, 22f) {}.repeats(up).size(64, 52),
             label(name, 12f).apply { gravity = Gravity.CENTER }.size(64, 24),
-            button("−", 28, false, 22f) { key(down) }.size(64, 52)
+            button("−", 28, false, 22f) {}.repeats(down).size(64, 52)
         ).apply { background = shape(Color.BLACK, true, 34); setPadding(dp(2), dp(4), dp(2), dp(4)) }.size(68, -2)
         val remotePage = column(row(round("Back", 4), round("Home", 3), round("Menu", 82)), space(), pad, space(),
-            row(rocker("VOL", 24, 25), round("Mute", 164), View(this).size(68, 1)), space(),
-            row(button("Input") { key(178) }.size(102, 46), button("Play / Pause") { key(85) }.size(102, 46),
-                button("Keyboard") { show(2); keyboard.requestFocus() }.size(102, 46)))
+            row(View(this).size(60, 1), rocker("VOL", 24, 25), round("Mute", 164)), space(),
+            LinearLayout(this).apply {
+                addView(button("Play / Pause") { key(85) }, LinearLayout.LayoutParams(0, dp(46), 1f))
+                addView(button("Keyboard") { show(2); keyboard.requestFocus() }, LinearLayout.LayoutParams(0, dp(46), 1f).apply { leftMargin = dp(12) })
+            })
 
         // Touch
         val area = label("Swipe to move · Tap to select").apply {
@@ -133,7 +153,8 @@ class MainActivity : Activity() {
         area.layoutParams = LinearLayout.LayoutParams(-1, 0, 1f)
         keyboard = field("Type on TV…", InputType.TYPE_CLASS_TEXT)
         val touchPage = column(area, keyboard.block(), button("Send text", 16) {
-            val t = keyboard.text.toString(); job("Send failed") { tv.text(t) }; keyboard.setText("")
+            val t = keyboard.text.toString()
+            if (!tv.connected) connect() else job("Send failed") { tv.text(t); ui.post { if (keyboard.text.toString() == t) keyboard.setText("") } }
         }.block())
 
         // Settings
@@ -147,7 +168,7 @@ class MainActivity : Activity() {
         val settingsPage = column(toggle("Keep screen awake", "wake", false),
             button("Change TV", 16) { show(0) }.block(),
             button("Forget TV", 16) { prefs.edit().remove("ip").remove("pin").apply(); tv.close(); status.text = "Not connected"; show(0) }.block(),
-            space(), label("Remote TV · Version 2.3", 12f))
+            space(), label("Remote TV · Version 2.9", 12f))
 
         val body = FrameLayout(this)
         listOf(connectPage, remotePage, touchPage, settingsPage).forEach { pages.add(it); body.addView(it, FrameLayout.LayoutParams(-1, -1)) }
@@ -180,13 +201,15 @@ class MainActivity : Activity() {
     private fun pair(ip: String) {
         if (ip.isEmpty()) { status.text = "Enter an IP address"; return }
         status.text = "Connecting…"
-        job("Cannot reach TV") {
+        pairingNow = true
+        io.execute { try {
             tv.startPairing(ip)
             prefs.edit().putString("ip", ip).remove("pin").apply()
             ui.post { stopScan(); scanButton.text = "Scan again"; codeStep(true); status.text = "Enter the code shown on TV" }
-        }
+        } catch (e: Exception) { ui.post { pairingNow = false; status.text = "Cannot reach TV" } } }
     }
     private fun codeStep(on: Boolean) {
+        pairingNow = on
         chooser.visibility = if (on) View.GONE else View.VISIBLE
         codeBox.visibility = if (on) View.VISIBLE else View.GONE
         (codeBox.getChildAt(0) as EditText).setText("")
@@ -196,16 +219,30 @@ class MainActivity : Activity() {
         prefs.edit().putString("pin", tv.serverPin).apply()
         ui.post { codeStep(false); connect() }
     }
-    private fun connect() {
+    override fun onResume() {
+        super.onResume()
+        foreground = true
+        if (prefs.contains("pin")) connect(false)
+    }
+    override fun onPause() { foreground = false; stopRepeat(); super.onPause() }
+
+    private fun connect(jump: Boolean = true) {
+        if (pairingNow) return
         val ip = prefs.getString("ip", null); val pin = prefs.getString("pin", null)
         if (ip == null || pin == null) { show(0); return }
         if (running) return
         running = true
-        show(1); status.text = "Connecting…"
+        if (jump) show(1)
+        status.text = "Connecting…"
         Thread {
-            try { tv.run(ip, pin) { post("Connected · $ip") } }
+            var wasReady = false
+            try { tv.run(ip, pin) { wasReady = true; post("Connected") } }
             catch (e: Exception) { post("Disconnected. Tap a button to retry") }
-            finally { running = false }
+            finally {
+                running = false
+                // A dropped connection is retried once while the app is on screen.
+                if (wasReady) ui.postDelayed({ if (foreground) connect(false) }, 1000)
+            }
         }.start()
     }
 
@@ -244,7 +281,7 @@ class MainActivity : Activity() {
             resolving = false
             val host = s?.host
             val ip = if (host is Inet4Address) host.hostAddress else null
-            if (s != null && ip != null && ips.add(ip)) list.addView(button(s.serviceName + " · " + ip, 16) { pair(ip) }.block())
+            if (s != null && ip != null && ips.add(ip)) list.addView(button(s.serviceName, 16) { pair(ip) }.block())
             resolveNext()
         }
     }
