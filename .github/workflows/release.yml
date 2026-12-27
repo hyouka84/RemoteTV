@@ -16,7 +16,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with: {gradle-version: '8.7'}
       - run: gradle :app:assembleDebug --no-daemon
-      - run: cp app/build/outputs/apk/debug/app-debug.apk RemoteTV-2.9.apk
-      - run: gh release create v2.9 RemoteTV-2.9.apk --title "Remote TV 2.9" --notes "Android 7+. Signed with a CI debug key, so uninstall any older copy first." --target "$GITHUB_SHA"
+      - run: cp app/build/outputs/apk/debug/app-debug.apk RemoteTV-3.1.apk
+      - run: gh release create v3.1 RemoteTV-3.1.apk --title "Remote TV 3.1" --notes "Android 7+. Signed with a CI debug key, so uninstall any older copy first." --target "$GITHUB_SHA"
         env:
           GH_TOKEN: ${{ github.token }}

@@ -167,8 +167,8 @@ class MainActivity : Activity() {
         }
         val settingsPage = column(toggle("Keep screen awake", "wake", false),
             button("Change TV", 16) { show(0) }.block(),
-            button("Forget TV", 16) { prefs.edit().remove("ip").remove("pin").apply(); tv.close(); status.text = "Not connected"; show(0) }.block(),
-            space(), label("Remote TV · Version 2.9", 12f))
+            button("Forget TV", 16) { prefs.edit().remove("ip").remove("pin").apply(); Thread { tv.close() }.start(); status.text = "Not connected"; show(0) }.block(),
+            space(), label("Remote TV · Version 3.1", 12f))
 
         val body = FrameLayout(this)
         listOf(connectPage, remotePage, touchPage, settingsPage).forEach { pages.add(it); body.addView(it, FrameLayout.LayoutParams(-1, -1)) }
@@ -222,6 +222,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         foreground = true
+        startService(android.content.Intent(this, ExitService::class.java))
         if (prefs.contains("pin")) connect(false)
     }
     override fun onPause() { foreground = false; stopRepeat(); super.onPause() }
@@ -291,5 +292,5 @@ class MainActivity : Activity() {
         finder = null
         lock?.let { if (it.isHeld) it.release() }
     }
-    override fun onDestroy() { stopScan(); tv.close(); io.shutdown(); super.onDestroy() }
+    override fun onDestroy() { stopScan(); Thread { tv.close() }.start(); io.shutdown(); super.onDestroy() }
 }
