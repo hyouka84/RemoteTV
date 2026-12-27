@@ -1,0 +1,22 @@
+name: Release APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release.yml']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: 17}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: '8.7'}
+      - run: gradle :app:assembleDebug --no-daemon
+      - run: cp app/build/outputs/apk/debug/app-debug.apk RemoteTV-2.9.apk
+      - run: gh release create v2.9 RemoteTV-2.9.apk --title "Remote TV 2.9" --notes "Android 7+. Signed with a CI debug key, so uninstall any older copy first." --target "$GITHUB_SHA"
+        env:
+          GH_TOKEN: ${{ github.token }}
