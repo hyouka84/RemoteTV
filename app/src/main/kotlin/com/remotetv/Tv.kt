@@ -16,8 +16,11 @@ import javax.security.auth.x500.X500Principal
 class Tv {
     private var pairing: SSLSocket? = null
     @Volatile private var remote: SSLSocket? = null
-    private var ime = 0L
-    private var field = 0L
+    // Counters of the focused text field; the TV ignores text sent with stale values.
+    @Volatile private var ime = 0L
+    @Volatile private var field = 0L
+    private var hasIme = false
+    private var hasField = false
     var serverPin = ""
     val connected get() = remote != null
 
@@ -87,6 +90,7 @@ class Tv {
         }
         return m
     }
+    private fun sub(m: Map<Int, Any>, f: Int): Map<Int, Any> = (m[f] as? ByteArray)?.let { parse(it) } ?: emptyMap()
     private fun read(s: SSLSocket): Map<Int, Any> {
         val n = readVarint(s.inputStream)
         if (n > 1 shl 20) throw IOException("frame too large")
@@ -140,6 +144,7 @@ class Tv {
         close()
         val s = open(ip, 6466)
         remote = s
+        ime = 0; field = 0; hasIme = false; hasField = false
         try {
             if (pin(s) != expectedPin) throw IOException("unknown TV")
             while (true) {
@@ -148,7 +153,19 @@ class Tv {
                     1 in m -> write(s, msg(1, num(1, 622), msg(2, num(3, 1), str(4, "1"), str(5, "com.remotetv"), str(6, "1.0"))))
                     2 in m -> { write(s, msg(2, num(1, 622))); ready() }
                     8 in m -> write(s, msg(9, num(1, parse(m[8] as ByteArray)[1] as Long? ?: 0L)))
-                    21 in m -> parse(m[21] as ByteArray).let { ime = it[1] as Long? ?: ime; field = it[2] as Long? ?: field }
+                    // Protobuf omits zero values, so a missing counter means 0.
+                    20 in m -> parse(m[20] as ByteArray).let {
+                        ime = sub(it, 1)[1] as Long? ?: 0L
+                        field = sub(it, 2)[1] as Long? ?: 0L
+                        hasIme = ime != 0L; hasField = field != 0L
+                    }
+                    22 in m -> parse(m[22] as ByteArray).let {
+                        if (2 in it) { field = sub(it, 2)[1] as Long? ?: 0L; hasField = true }
+                    }
+                    21 in m -> parse(m[21] as ByteArray).let {
+                        if (!hasIme) ime = it[1] as Long? ?: 0L
+                        if (!hasField) field = it[2] as Long? ?: 0L
+                    }
                 }
             }
         } finally {
@@ -158,9 +175,10 @@ class Tv {
     }
     fun key(code: Int) { remote?.let { write(it, msg(10, num(1, code.toLong()), num(2, 3))) } }
     fun text(t: String) {
-        val s = remote ?: return
+        val s = remote ?: throw IOException("not connected")
         if (t.isEmpty()) return
-        val end = num(1, t.length - 1L) + num(2, t.length - 1L)
+        // Cursor goes after the inserted text (UTF-16 units, as Android counts them).
+        val end = num(1, t.length.toLong()) + num(2, t.length.toLong())
         write(s, msg(21, num(1, ime), num(2, field), msg(3, num(1, 1), msg(2, end, str(3, t)))))
     }
     fun close() {
